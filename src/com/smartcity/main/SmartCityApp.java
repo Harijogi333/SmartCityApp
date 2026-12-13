@@ -17,6 +17,7 @@ import com.smartcity.db.DBConnection;
 import com.smartcity.model.Place;
 import com.smartcity.service.EmailService;
 import com.smartcity.structures.RecentlyViewedManager;
+import com.smartcity.util.PasswordUtils;
 import com.smartcity.util.ValidationUtils;
 
 /**
@@ -41,7 +42,12 @@ public class SmartCityApp {
     // SQL Query Constants
     private static final String CHECK_USERNAME_EXISTS_QUERY = "SELECT id FROM users WHERE username = ?";
     private static final String INSERT_USER_QUERY = "INSERT INTO users (username, password, email, role) VALUES (?, ?, ?, ?)";
-    private static final String LOGIN_QUERY = "SELECT role FROM users WHERE username = ? AND password = ?";
+
+
+    // Fetches the stored password and role; verification happens in Java because
+    // BCrypt hashes carry a random salt and cannot be compared inside the query.
+    // id is also fetched so legacy rows can be upgraded to BCrypt after login.
+    private static final String LOGIN_QUERY = "SELECT id,password,role FROM users WHERE username = ?";
     private static final String SEARCH_BY_NAME_QUERY = "SELECT * FROM places WHERE LOWER(name) LIKE LOWER(?)";
     private static final String SEARCH_BY_CATEGORY_QUERY = "SELECT * FROM places WHERE LOWER(category) LIKE LOWER(?)";
     private static final String SEARCH_BY_LOCATION_QUERY = "SELECT * FROM places WHERE LOWER(location) LIKE LOWER(?)";
@@ -49,7 +55,6 @@ public class SmartCityApp {
     private static final String SELECT_PLACE_BY_ID_QUERY = "SELECT * FROM places WHERE id = ?";
     private static final String UPDATE_PLACE_QUERY = "UPDATE places SET name = ?, category = ?, location = ?, description = ?, latitude = ?, longitude = ? WHERE id = ?";
     private static final String DELETE_PLACE_QUERY = "DELETE FROM places WHERE id = ?";
-    private static final String SELECT_ALL_CREDENTIALS_QUERY = "SELECT id, password FROM users";
     private static final String COUNT_PLACES_QUERY = "SELECT COUNT(*) FROM places";
     // Ordering by id makes the offset stable, so the same day always lands on the same place
     private static final String SELECT_PLACE_AT_OFFSET_QUERY = "SELECT * FROM places ORDER BY id LIMIT 1 OFFSET ?";
@@ -77,16 +82,13 @@ public class SmartCityApp {
     private static final int PLACE_CARD_COLON_COLUMN = 16;
 
     /**
-     * Application entry point. Starts the Smart City Guide CLI, runs a
-     * one-time migration of any legacy plaintext passwords, and then
+     * Application entry point. Starts the Smart City Guide CLI.
      * repeatedly displays the main menu until the user chooses to exit.
      *
      * @param args command-line arguments (not used)
      */
     public static void main(String[] args) {
         System.out.println("Smart City Guide Started Successfully");
-
-        migrateExistingPlaintextPasswords();
 
         boolean isRunning = true;
 
@@ -490,45 +492,6 @@ public class SmartCityApp {
         }
     }
 
-    /**
-     * One-time startup migration that scans all stored user passwords and
-     * re-hashes any that are not already in SHA-256 hex format (i.e. legacy
-     * plaintext passwords), replacing them in the database with their
-     * SHA-256 hash.
-     */
-    private static void migrateExistingPlaintextPasswords() {
-        Connection connection = getConnectionOrPrintError();
-
-        if (connection == null) {
-            return;
-        }
-
-        try (connection;
-             PreparedStatement selectPstmt = connection.prepareStatement(SELECT_ALL_CREDENTIALS_QUERY);
-             PreparedStatement updatePstmt = connection.prepareStatement(UPDATE_PASSWORD_QUERY);
-             ResultSet resultSet = selectPstmt.executeQuery()) {
-
-            int migratedCount = 0;
-
-            while (resultSet.next()) {
-                String storedPassword = resultSet.getString("password");
-
-                if (!storedPassword.matches(SHA256_HEX_PATTERN)) {
-                    updatePstmt.setString(1, hashPassword(storedPassword));
-                    updatePstmt.setInt(2, resultSet.getInt("id"));
-                    updatePstmt.executeUpdate();
-                    migratedCount++;
-                }
-            }
-
-            if (migratedCount > 0) {
-                System.out.println("Migrated " + migratedCount + " plaintext password(s) to SHA-256.");
-            }
-        } catch (SQLException e) {
-            System.out.println("❌ Error: Failed to migrate plaintext passwords.");
-            System.out.println("   Error message: " + e.getMessage());
-        }
-    }
 
     /**
      * Registers a new user by validating the provided credentials,
@@ -590,7 +553,8 @@ public class SmartCityApp {
             // Insert new user
             try (PreparedStatement insertPstmt = connection.prepareStatement(INSERT_USER_QUERY)) {
                 insertPstmt.setString(1, username);
-                insertPstmt.setString(2, hashPassword(password));
+                // Store only the BCrypt hash; the raw password never reaches the database
+                insertPstmt.setString(2, PasswordUtils.hash(password));
                 insertPstmt.setString(3, email);
                 insertPstmt.setString(4, "USER"); // Default role for new users
 
@@ -636,14 +600,44 @@ public class SmartCityApp {
             // Create prepared statement with parameter binding
             try (PreparedStatement pstmt = connection.prepareStatement(LOGIN_QUERY)) {
                 pstmt.setString(1, username);
-                pstmt.setString(2, hashPassword(password));
 
                 try (ResultSet resultSet = pstmt.executeQuery()) {
                     // Check if user credentials match
                     if (resultSet.next()) {
-                        // Get user role from database
-                        String role = resultSet.getString("role");
+                        // New accounts store BCrypt hashes; legacy rows may still hold
+                        // SHA-256 digests or plaintext, so each format is checked in turn
+                        String dbPassword = resultSet.getString("password");
+                        boolean verified = false;
+                        if (PasswordUtils.isBcrypt(dbPassword)) {
+                            // BCrypt verifies using the salt embedded in the stored hash
+                            verified = PasswordUtils.verify(password, dbPassword);
+                        } else if (PasswordUtils.isSha256Hex(dbPassword)) {
+                            // Legacy SHA-256 digest: hash the input and compare the hex strings
+                            verified = hashPassword(password).equals(dbPassword);
+                        } else {
+                            // Legacy plaintext row: compare directly
+                            verified = password.equals(dbPassword);
+                        }
 
+                        if (!verified) {
+                            System.out.println("❌ Error: Username or password incorrect. Please try again.");
+                            return;
+                        }
+
+                        // Lazy migration: a successful login upgrades the legacy hash
+                        // to BCrypt so the old format is phased out account by account
+                        if (!PasswordUtils.isBcrypt(dbPassword)) {
+                            try (PreparedStatement up = connection.prepareStatement(UPDATE_PASSWORD_QUERY)) {
+                                up.setString(1, PasswordUtils.hash(password));
+                                up.setInt(2, resultSet.getInt("id"));
+                                up.executeUpdate();
+                            } catch (SQLException e) {
+                                // The login itself succeeded; a failed upgrade must not block it
+                                System.out.println("Warning: password upgrade to BCrypt failed; account still works.");
+                            }
+                        }
+
+                        String role = resultSet.getString("role");
                         System.out.println("✅ Success! Welcome back, " + username + "!");
 
                         // Show appropriate menu based on user role
