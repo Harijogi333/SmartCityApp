@@ -13,12 +13,14 @@ public final class ValidationUtils {
     private static final String USERNAME_PATTERN = "^[a-zA-Z0-9]{4,20}$";
 
     /**
-     * Passwords are at least 8 characters and must contain a lowercase letter,
+     * Passwords are 8-72 characters long and must contain a lowercase letter,
      * an uppercase letter, a digit, and one of the special characters
-     * {@code @ $ ! % * ? &}.
+     * {@code @ $ ! % * ? &}. The 72-character upper bound matches BCrypt's
+     * 72-byte limit; anything longer is rejected by the encoder. The allowed
+     * characters are all single-byte ASCII, so characters equal bytes here.
      */
     private static final String PASSWORD_PATTERN =
-            "^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[@$!%*?&])[A-Za-z\\d@$!%*?&]{8,}$";
+            "^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[@$!%*?&])[A-Za-z\\d@$!%*?&]{8,72}$";
 
     /** Utility class; not meant to be instantiated. */
     private ValidationUtils() {
@@ -41,9 +43,9 @@ public final class ValidationUtils {
      * Validates that a password meets the required strength rules.
      *
      * @param password the password string to validate
-     * @return true if valid (minimum 8 characters containing at least one
-     *         uppercase letter, one lowercase letter, one digit, and one
-     *         special character), false otherwise
+     * @return true if valid (8-72 characters containing at least one uppercase
+     *         letter, one lowercase letter, one digit, and one special
+     *         character), false otherwise
      */
     public static boolean isValidPassword(String password) {
         if (password == null || password.isEmpty()) {

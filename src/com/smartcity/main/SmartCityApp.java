@@ -13,6 +13,7 @@ import java.util.SplittableRandom;
 
 import com.smartcity.db.DBConnection;
 import com.smartcity.model.Place;
+import com.smartcity.service.AuthService;
 import com.smartcity.service.EmailService;
 import com.smartcity.structures.RecentlyViewedManager;
 import com.smartcity.util.PasswordUtils;
@@ -41,11 +42,6 @@ public class SmartCityApp {
     private static final String CHECK_USERNAME_EXISTS_QUERY = "SELECT id FROM users WHERE username = ?";
     private static final String INSERT_USER_QUERY = "INSERT INTO users (username, password, email, role) VALUES (?, ?, ?, ?)";
 
-
-    // Fetches the stored password and role; verification happens in Java because
-    // BCrypt hashes carry a random salt and cannot be compared inside the query.
-    // id is also fetched so legacy rows can be upgraded to BCrypt after login.
-    private static final String LOGIN_QUERY = "SELECT id,password,role FROM users WHERE username = ?";
     private static final String SEARCH_BY_NAME_QUERY = "SELECT * FROM places WHERE LOWER(name) LIKE LOWER(?)";
     private static final String SEARCH_BY_CATEGORY_QUERY = "SELECT * FROM places WHERE LOWER(category) LIKE LOWER(?)";
     private static final String SEARCH_BY_LOCATION_QUERY = "SELECT * FROM places WHERE LOWER(location) LIKE LOWER(?)";
@@ -63,8 +59,6 @@ public class SmartCityApp {
             "SELECT category, COUNT(*) AS cnt FROM places GROUP BY category ORDER BY cnt DESC, category ASC";
     private static final String MOST_POPULAR_LOCATION_QUERY =
             "SELECT location, COUNT(*) AS cnt FROM places GROUP BY location ORDER BY cnt DESC LIMIT 1";
-
-    private static final String UPDATE_PASSWORD_QUERY = "UPDATE users SET password = ? WHERE id = ?";
 
     // Number of places shown per page in "View All Places"
     private static final int PAGE_SIZE = 5;
@@ -570,52 +564,23 @@ public class SmartCityApp {
                 return;
             }
 
-            // Create prepared statement with parameter binding
-            try (PreparedStatement pstmt = connection.prepareStatement(LOGIN_QUERY)) {
-                pstmt.setString(1, username);
+            // AuthService verifies the stored format (BCrypt, legacy SHA-256, or
+            // plaintext) and upgrades legacy hashes to BCrypt after a valid login
+            String role = AuthService.authenticate(connection, username, password);
+            if (role == null) {
+                System.out.println("❌ Error: Username or password incorrect. Please try again.");
+                return;
+            }
 
-                try (ResultSet resultSet = pstmt.executeQuery()) {
-                    // Check if user credentials match
-                    if (resultSet.next()) {
-                        // New accounts store BCrypt hashes; legacy rows may still hold
-                        // SHA-256 digests or plaintext, so the stored format decides
-                        // how the password is verified
-                        String dbPassword = resultSet.getString("password");
-                        boolean verified = PasswordUtils.verifyStored(password, dbPassword);
+            System.out.println("✅ Success! Welcome back, " + username + "!");
 
-                        if (!verified) {
-                            System.out.println("❌ Error: Username or password incorrect. Please try again.");
-                            return;
-                        }
-
-                        // Lazy migration: a successful login upgrades the legacy hash
-                        // to BCrypt so the old format is phased out account by account
-                        if (PasswordUtils.needsUpgrade(dbPassword)) {
-                            try (PreparedStatement up = connection.prepareStatement(UPDATE_PASSWORD_QUERY)) {
-                                up.setString(1, PasswordUtils.hash(password));
-                                up.setInt(2, resultSet.getInt("id"));
-                                up.executeUpdate();
-                            } catch (SQLException e) {
-                                // The login itself succeeded; a failed upgrade must not block it
-                                System.out.println("Warning: password upgrade to BCrypt failed; account still works.");
-                            }
-                        }
-
-                        String role = resultSet.getString("role");
-                        System.out.println("✅ Success! Welcome back, " + username + "!");
-
-                        // Show appropriate menu based on user role
-                        if (role.equals("ADMIN")) {
-                            showAdminMenu(username);
-                        } else {
-                            // Regulars get a daily attraction spotlight; admins do not
-                            showPlaceOfTheDay(connection);
-                            showUserMenu(username);
-                        }
-                    } else {
-                        System.out.println("❌ Error: Username or password incorrect. Please try again.");
-                    }
-                }
+            // Show appropriate menu based on user role
+            if (role.equals("ADMIN")) {
+                showAdminMenu(username);
+            } else {
+                // Regulars get a daily attraction spotlight; admins do not
+                showPlaceOfTheDay(connection);
+                showUserMenu(username);
             }
 
         } catch (SQLException e) {

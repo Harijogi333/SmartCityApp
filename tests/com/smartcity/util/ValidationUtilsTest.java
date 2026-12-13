@@ -8,6 +8,7 @@
  */
 package com.smartcity.util;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -95,6 +96,24 @@ class ValidationUtilsTest {
         @DisplayName("the 8 character minimum is inclusive")
         void lengthBoundary_shouldBeInclusive() {
             assertTrue(ValidationUtils.isValidPassword("Ab1@cdef"), "8 chars should be valid");
+        }
+
+        @Test
+        @DisplayName("the 72 character maximum (BCrypt byte limit) is inclusive")
+        void maxLengthBoundary_shouldBeInclusive() {
+            String password = "Ab1@" + "a".repeat(68);
+
+            assertEquals(72, password.length());
+            assertTrue(ValidationUtils.isValidPassword(password), "72 chars is the BCrypt limit");
+        }
+
+        @Test
+        @DisplayName("passwords longer than 72 characters are rejected before hashing")
+        void beyondMaxLength_shouldReturnFalse() {
+            String password = "Ab1@" + "a".repeat(69);
+
+            assertEquals(73, password.length());
+            assertFalse(ValidationUtils.isValidPassword(password), "BCrypt rejects more than 72 bytes");
         }
 
         @Test

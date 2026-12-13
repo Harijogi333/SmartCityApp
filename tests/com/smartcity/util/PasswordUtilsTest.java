@@ -60,6 +60,15 @@ class PasswordUtilsTest {
         void rejectsNullOrEmptyPassword(String password) {
             assertThrows(IllegalArgumentException.class, () -> PasswordUtils.hash(password));
         }
+
+        @Test
+        @DisplayName("passwords beyond BCrypt's 72-byte limit are rejected by the encoder")
+        void rejectsPasswordLongerThanBcryptLimit() {
+            String tooLong = "Ab1@" + "a".repeat(69);
+
+            assertEquals(73, tooLong.length());
+            assertThrows(IllegalArgumentException.class, () -> PasswordUtils.hash(tooLong));
+        }
     }
 
     @Nested
