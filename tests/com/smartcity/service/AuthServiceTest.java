@@ -229,5 +229,34 @@ class AuthServiceTest {
             assertEquals(stored, storedPasswordOf("legacy-long"),
                     "the impossible BCrypt upgrade must be skipped, leaving the SHA-256 digest");
         }
+
+        @Test
+        @DisplayName("a plaintext row with a BCrypt-like prefix is still migrated, not skipped")
+        void bcryptLookalikePlaintext_isMigrated() throws SQLException {
+            String lookalike = "$2a$10$notARealHash";
+            insertUser("lookalike", lookalike, "USER");
+
+            assertEquals(1, AuthService.migratePlaintextPasswords(connection),
+                    "an incomplete BCrypt prefix must not be mistaken for a hash");
+
+            String stored = storedPasswordOf("lookalike");
+            assertTrue(PasswordUtils.isBcrypt(stored), "the lookalike value must be replaced with a real hash");
+            assertEquals("USER", AuthService.authenticate(connection, "lookalike", lookalike),
+                    "the original credential must keep working");
+        }
+
+        @Test
+        @DisplayName("a full-length BCrypt lookalike with an invalid cost is still migrated")
+        void invalidCostLookalike_isMigrated() throws SQLException {
+            String lookalike = "$2a$99$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+            insertUser("lookalike-cost", lookalike, "USER");
+
+            assertEquals(1, AuthService.migratePlaintextPasswords(connection),
+                    "an out-of-range cost must not be mistaken for a hash");
+
+            assertTrue(PasswordUtils.isBcrypt(storedPasswordOf("lookalike-cost")));
+            assertEquals("USER", AuthService.authenticate(connection, "lookalike-cost", lookalike),
+                    "the original credential must keep working");
+        }
     }
 }

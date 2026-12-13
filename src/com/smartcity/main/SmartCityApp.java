@@ -133,7 +133,7 @@ public class SmartCityApp {
 
             int migrated = AuthService.migratePlaintextPasswords(connection);
             if (migrated > 0) {
-                System.out.println("Migrated " + migrated + " plaintext password(s) to BCrypt.");
+                System.out.println("Migrated " + migrated + " plaintext password(s) to hashed storage.");
             }
         } catch (SQLException e) {
             System.out.println("❌ Error: Failed to migrate plaintext passwords.");

@@ -17,8 +17,19 @@ import org.springframework.security.crypto.password.PasswordEncoder;
  */
 public final class PasswordUtils {
 
-    /** BCrypt hashes start with {@code $2a$}, {@code $2b$} or {@code $2y$}. */
-    private static final String BCRYPT_PATTERN = "^\\$2[aby]\\$\\d{2}\\$.*";
+    /**
+     * A complete BCrypt encoding: {@code $2a$}, {@code $2b$} or {@code $2y$},
+     * a two-digit cost between 04 and 31, and exactly 53 characters of
+     * bcrypt-base64 salt and digest. Anything shorter, longer, out of the valid
+     * cost range, or with foreign characters is not a hash and must not be
+     * treated as one (a bogus cost makes the encoder throw instead of returning
+     * false).
+     */
+    private static final String BCRYPT_PATTERN =
+            "^\\$2[aby]\\$(0[4-9]|[12][0-9]|3[01])\\$[./0-9A-Za-z]{53}$";
+
+    /** BCrypt derives only the first 72 bytes of its input. */
+    private static final int BCRYPT_MAX_BYTES = 72;
 
     /** SHA-256 hashes produced by the old scheme are 64 lowercase hex chars. */
     private static final String SHA256_HEX_PATTERN = "^[0-9a-f]{64}$";
@@ -35,16 +46,25 @@ public final class PasswordUtils {
      *
      * @param rawPassword the plaintext password to hash
      * @return the BCrypt hash, safe to store in the database
+     * @throws IllegalArgumentException if the password is empty or longer than
+     *         72 bytes when UTF-8 encoded
      */
     public static String hash(String rawPassword) {
         if (rawPassword == null || rawPassword.isEmpty()) {
             throw new IllegalArgumentException("Password must not be null or empty");
+        }
+        if (exceedsBcryptLimit(rawPassword)) {
+            throw new IllegalArgumentException("Password must not exceed 72 bytes when UTF-8 encoded");
         }
         return ENCODER.encode(rawPassword);
     }
 
     /**
      * Verifies a raw password against a stored BCrypt hash.
+     *
+     * <p>Spring Security enforces the 72-byte limit when encoding but not when
+     * verifying, and BCrypt silently truncates longer input. Over-limit input
+     * is therefore rejected here instead of being truncated into a match.
      *
      * @param rawPassword the plaintext password entered by the user
      * @param storedHash  the BCrypt hash stored in the database
@@ -54,7 +74,23 @@ public final class PasswordUtils {
         if (rawPassword == null || storedHash == null || storedHash.isEmpty()) {
             return false;
         }
-        return ENCODER.matches(rawPassword, storedHash);
+        if (exceedsBcryptLimit(rawPassword)) {
+            return false;
+        }
+        try {
+            return ENCODER.matches(rawPassword, storedHash);
+        } catch (IllegalArgumentException e) {
+            // Fail closed if a stored value ever slips past the format check
+            return false;
+        }
+    }
+
+    /**
+     * Checks whether a password is too long for BCrypt, counting UTF-8 bytes
+     * rather than characters.
+     */
+    private static boolean exceedsBcryptLimit(String rawPassword) {
+        return rawPassword.getBytes(StandardCharsets.UTF_8).length > BCRYPT_MAX_BYTES;
     }
 
     /**
@@ -106,7 +142,8 @@ public final class PasswordUtils {
             return false;
         }
         if (isBcrypt(storedPassword)) {
-            return ENCODER.matches(rawPassword, storedPassword);
+            // Go through verify() so the 72-byte limit is enforced consistently
+            return verify(rawPassword, storedPassword);
         }
         if (isSha256Hex(storedPassword)) {
             // Constant-time comparison; this is still sensitive credential data

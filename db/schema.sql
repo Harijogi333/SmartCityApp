@@ -6,7 +6,8 @@ CREATE DATABASE IF NOT EXISTS smart_city_guide;
 USE smart_city_guide;
 
 -- users: everyone who can log in. role is 'USER' or 'ADMIN'.
--- password holds a SHA-256 hex hash (plaintext rows are hashed on app startup).
+-- password holds a BCrypt hash; legacy SHA-256 hashes are upgraded at login and
+-- plaintext rows are migrated at startup.
 CREATE TABLE IF NOT EXISTS users (
     id INT AUTO_INCREMENT PRIMARY KEY,
     username VARCHAR(20) NOT NULL UNIQUE,

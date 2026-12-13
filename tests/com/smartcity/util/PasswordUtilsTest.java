@@ -62,12 +62,24 @@ class PasswordUtilsTest {
         }
 
         @Test
-        @DisplayName("passwords beyond BCrypt's 72-byte limit are rejected by the encoder")
+        @DisplayName("passwords beyond BCrypt's 72-byte limit are rejected")
         void rejectsPasswordLongerThanBcryptLimit() {
             String tooLong = "Ab1@" + "a".repeat(69);
 
             assertEquals(73, tooLong.length());
             assertThrows(IllegalArgumentException.class, () -> PasswordUtils.hash(tooLong));
+        }
+
+        @Test
+        @DisplayName("the 72-byte limit is measured in UTF-8 bytes, not characters")
+        void limitIsMeasuredInUtf8Bytes() {
+            String atLimit = "\u00e9".repeat(36);
+            String overLimit = "\u00e9".repeat(37);
+
+            assertEquals(72, atLimit.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+            assertEquals(74, overLimit.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+            assertFalse(PasswordUtils.hash(atLimit).isEmpty());
+            assertThrows(IllegalArgumentException.class, () -> PasswordUtils.hash(overLimit));
         }
     }
 
@@ -91,6 +103,20 @@ class PasswordUtilsTest {
         @NullSource
         void nullStoredHash_isFalse(String storedHash) {
             assertFalse(PasswordUtils.verify("Secure@123", storedHash));
+        }
+
+        @Test
+        @DisplayName("over-limit input is rejected instead of being truncated into a match")
+        void overLimitInput_isRejected() {
+            String seventyTwoBytes = "Ab1@" + "a".repeat(68);
+            String seventyThreeBytes = seventyTwoBytes + "a";
+            String storedHash = PasswordUtils.hash(seventyTwoBytes);
+
+            assertEquals(72, seventyTwoBytes.length());
+            assertEquals(73, seventyThreeBytes.length());
+            assertTrue(PasswordUtils.verify(seventyTwoBytes, storedHash));
+            assertFalse(PasswordUtils.verify(seventyThreeBytes, storedHash),
+                    "BCrypt truncates at 72 bytes, so longer input must never match");
         }
     }
 
@@ -119,6 +145,33 @@ class PasswordUtilsTest {
         void plaintext_isNeitherBcryptNorSha256() {
             assertFalse(PasswordUtils.isBcrypt("Secure@123"));
             assertFalse(PasswordUtils.isSha256Hex("Secure@123"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {
+            "$2a$10$",
+            "$2a$10$notARealHash",
+            "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhW!",
+            "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWya",
+            "$2x$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy",
+            "$2a$03$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy",
+            "$2a$32$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy",
+            "$2a$99$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+        })
+        @DisplayName("values that only resemble BCrypt are treated as plaintext")
+        void malformedBcrypt_isNotDetected(String stored) {
+            assertFalse(PasswordUtils.isBcrypt(stored));
+            assertTrue(PasswordUtils.isLegacyPlaintext(stored));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {
+            "$2a$04$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy",
+            "$2a$31$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+        })
+        @DisplayName("costs at the BCrypt boundaries 04 and 31 are accepted")
+        void bcryptCostBoundaries_areDetected(String stored) {
+            assertTrue(PasswordUtils.isBcrypt(stored));
         }
 
         @Test
@@ -201,6 +254,24 @@ class PasswordUtilsTest {
             assertFalse(PasswordUtils.verifyStored("wrong", PasswordUtils.hash("Secure@123")));
             assertFalse(PasswordUtils.verifyStored("wrong", SHA256_OF_PASSWORD));
             assertFalse(PasswordUtils.verifyStored("wrong", "Secure@123"));
+        }
+
+        @Test
+        @DisplayName("over-limit input never matches a BCrypt stored value")
+        void bcryptOverLimitInput_isRejected() {
+            String seventyTwoBytes = "Ab1@" + "a".repeat(68);
+            String stored = PasswordUtils.hash(seventyTwoBytes);
+
+            assertFalse(PasswordUtils.verifyStored(seventyTwoBytes + "a", stored));
+        }
+
+        @Test
+        @DisplayName("legacy SHA-256 branch still verifies passwords beyond 72 bytes")
+        void sha256StillVerifiesLongPassword() {
+            String longPassword = "Ab1@" + "a".repeat(69);
+
+            assertEquals(73, longPassword.length());
+            assertTrue(PasswordUtils.verifyStored(longPassword, PasswordUtils.sha256Hex(longPassword)));
         }
 
         @ParameterizedTest
