@@ -79,6 +79,21 @@ public final class PasswordUtils {
     }
 
     /**
+     * Checks whether a stored value is an old plaintext password (neither
+     * BCrypt nor SHA-256 hex). Plaintext rows must be eagerly migrated at
+     * startup because nothing else protects them.
+     *
+     * @param storedPassword the value stored in the database
+     * @return true if the value is a non-empty plaintext password
+     */
+    public static boolean isLegacyPlaintext(String storedPassword) {
+        return storedPassword != null
+                && !storedPassword.isEmpty()
+                && !isBcrypt(storedPassword)
+                && !isSha256Hex(storedPassword);
+    }
+
+    /**
      * Verifies a raw password against a stored value in any supported format:
      * BCrypt (current), SHA-256 hex digest (legacy), or plaintext (oldest).
      *

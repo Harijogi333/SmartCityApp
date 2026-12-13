@@ -121,6 +121,21 @@ class PasswordUtilsTest {
             assertFalse(PasswordUtils.isSha256Hex("Secure@123"));
         }
 
+        @Test
+        @DisplayName("plaintext is detected so startup migration can remove it")
+        void plaintext_isDetectedAsLegacy() {
+            assertTrue(PasswordUtils.isLegacyPlaintext("Secure@123"));
+            assertFalse(PasswordUtils.isLegacyPlaintext(SHA256_OF_PASSWORD));
+            assertFalse(PasswordUtils.isLegacyPlaintext(PasswordUtils.hash("Secure@123")));
+        }
+
+        @ParameterizedTest
+        @NullSource
+        @ValueSource(strings = "")
+        void emptyValue_isNotLegacyPlaintext(String stored) {
+            assertFalse(PasswordUtils.isLegacyPlaintext(stored));
+        }
+
         @ParameterizedTest
         @NullSource
         void null_isNeitherFormat(String stored) {

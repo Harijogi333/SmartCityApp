@@ -72,13 +72,16 @@ public class SmartCityApp {
     private static final int PLACE_CARD_COLON_COLUMN = 16;
 
     /**
-     * Application entry point. Starts the Smart City Guide CLI.
+     * Application entry point. Starts the Smart City Guide CLI, runs the
+     * eager migration that removes any plaintext passwords, and then
      * repeatedly displays the main menu until the user chooses to exit.
      *
      * @param args command-line arguments (not used)
      */
     public static void main(String[] args) {
         System.out.println("Smart City Guide Started Successfully");
+
+        migratePlaintextPasswordsAtStartup();
 
         boolean isRunning = true;
 
@@ -112,6 +115,30 @@ public class SmartCityApp {
         }
 
         scanner.close();
+    }
+
+    /**
+     * Eagerly removes plaintext passwords from the database at startup.
+     *
+     * <p>Plaintext rows get no protection from the lazy login migration because
+     * a dormant account never triggers it, so every plaintext row is rewritten
+     * as a BCrypt hash before the menu is shown. SHA-256 rows are hashed, not
+     * plaintext, so they are left for the lazy upgrade on login.
+     */
+    private static void migratePlaintextPasswordsAtStartup() {
+        try (Connection connection = getConnectionOrPrintError()) {
+            if (connection == null) {
+                return;
+            }
+
+            int migrated = AuthService.migratePlaintextPasswords(connection);
+            if (migrated > 0) {
+                System.out.println("Migrated " + migrated + " plaintext password(s) to BCrypt.");
+            }
+        } catch (SQLException e) {
+            System.out.println("❌ Error: Failed to migrate plaintext passwords.");
+            System.out.println("   Error message: " + e.getMessage());
+        }
     }
 
     /**

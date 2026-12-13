@@ -10,6 +10,7 @@
 package com.smartcity.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -169,6 +170,60 @@ class AuthServiceTest {
             insertUser("boss", PasswordUtils.hash(PASSWORD), "ADMIN");
 
             assertEquals("ADMIN", AuthService.authenticate(connection, "boss", PASSWORD));
+        }
+    }
+
+    @Nested
+    @DisplayName("startup plaintext migration")
+    class StartupPlaintextMigration {
+
+        @Test
+        @DisplayName("a dormant plaintext row is BCrypt before its owner ever signs in")
+        void plaintextRow_isGoneBeforeAnyLogin() throws SQLException {
+            insertUser("dormant", "PlainText@123", "USER");
+
+            assertEquals(1, AuthService.migratePlaintextPasswords(connection));
+
+            String stored = storedPasswordOf("dormant");
+            assertTrue(PasswordUtils.isBcrypt(stored), "plaintext must be replaced at startup");
+            assertTrue(PasswordUtils.verify("PlainText@123", stored), "password must keep working");
+            assertEquals("USER", AuthService.authenticate(connection, "dormant", "PlainText@123"));
+        }
+
+        @Test
+        @DisplayName("SHA-256 rows are left for the lazy login upgrade")
+        void sha256Row_isLeftForLazyUpgrade() throws SQLException {
+            String legacyHash = PasswordUtils.sha256Hex(PASSWORD);
+            insertUser("legacy", legacyHash, "USER");
+
+            assertEquals(0, AuthService.migratePlaintextPasswords(connection));
+            assertEquals(legacyHash, storedPasswordOf("legacy"), "hash rows are not touched eagerly");
+
+            assertEquals("USER", AuthService.authenticate(connection, "legacy", PASSWORD));
+            assertTrue(PasswordUtils.isBcrypt(storedPasswordOf("legacy")), "login still upgrades lazily");
+        }
+
+        @Test
+        @DisplayName("BCrypt rows are not rewritten")
+        void bcryptRow_isUntouched() throws SQLException {
+            String bcryptHash = PasswordUtils.hash(PASSWORD);
+            insertUser("newuser", bcryptHash, "USER");
+
+            assertEquals(0, AuthService.migratePlaintextPasswords(connection));
+            assertEquals(bcryptHash, storedPasswordOf("newuser"));
+        }
+
+        @Test
+        @DisplayName("plaintext beyond BCrypt's limit is reset instead of left readable")
+        void overlongPlaintext_isResetInPlace() throws SQLException {
+            String longPassword = "Ab1@" + "a".repeat(69);
+            insertUser("legacy-long", longPassword, "USER");
+
+            assertEquals(1, AuthService.migratePlaintextPasswords(connection));
+
+            String stored = storedPasswordOf("legacy-long");
+            assertTrue(PasswordUtils.isBcrypt(stored), "plaintext must not survive the migration");
+            assertFalse(PasswordUtils.verify(longPassword, stored), "reset password must not match the old one");
         }
     }
 }

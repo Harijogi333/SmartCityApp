@@ -4,19 +4,23 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.UUID;
 
 import com.smartcity.util.PasswordUtils;
 
 /**
- * Credential verification against the {@code users} table.
+ * Credential verification and password migration for the {@code users} table.
  *
- * <p>Kept out of the CLI controller so the login and legacy-hash upgrade flow
- * can be exercised in integration tests without starting the application.
+ * <p>Kept out of the CLI controller so the login, legacy-hash upgrade, and
+ * plaintext cleanup flows can be exercised in integration tests without
+ * starting the application.
  */
 public final class AuthService {
 
     /** Fetches everything needed to verify the password and upgrade the row. */
     private static final String LOGIN_QUERY = "SELECT id,password,role FROM users WHERE username = ?";
+
+    private static final String SELECT_CREDENTIALS_QUERY = "SELECT id, password FROM users";
 
     private static final String UPDATE_PASSWORD_QUERY = "UPDATE users SET password = ? WHERE id = ?";
 
@@ -78,6 +82,58 @@ public final class AuthService {
             update.executeUpdate();
         } catch (SQLException | IllegalArgumentException e) {
             System.out.println("Warning: password upgrade to BCrypt failed; account still works.");
+        }
+    }
+
+    /**
+     * Eagerly converts every plaintext row to a BCrypt hash.
+     *
+     * <p>SHA-256 rows are deliberately left alone: they are hashes, so they get
+     * the lazy upgrade on login. Plaintext rows have no protection at all, so
+     * they are rewritten here at startup whether or not the account ever signs
+     * in. A plaintext password that exceeds BCrypt's 72-byte limit cannot be
+     * hashed; that row is reset to a random BCrypt password instead of being
+     * left readable in the database.
+     *
+     * @param connection an open database connection
+     * @return how many plaintext rows were migrated
+     * @throws SQLException if the scan or an update query fails
+     */
+    public static int migratePlaintextPasswords(Connection connection) throws SQLException {
+        int migrated = 0;
+
+        try (PreparedStatement selectPstmt = connection.prepareStatement(SELECT_CREDENTIALS_QUERY);
+             ResultSet resultSet = selectPstmt.executeQuery();
+             PreparedStatement updatePstmt = connection.prepareStatement(UPDATE_PASSWORD_QUERY)) {
+
+            while (resultSet.next()) {
+                String storedPassword = resultSet.getString("password");
+                if (!PasswordUtils.isLegacyPlaintext(storedPassword)) {
+                    continue;
+                }
+
+                int userId = resultSet.getInt("id");
+                updatePstmt.setString(1, bcryptHashOrReset(storedPassword, userId));
+                updatePstmt.setInt(2, userId);
+                updatePstmt.executeUpdate();
+                migrated++;
+            }
+        }
+
+        return migrated;
+    }
+
+    /**
+     * Hashes a plaintext password for the eager migration, falling back to a
+     * random password (which forces a reset) when BCrypt rejects it as too long.
+     */
+    private static String bcryptHashOrReset(String plaintextPassword, int userId) {
+        try {
+            return PasswordUtils.hash(plaintextPassword);
+        } catch (IllegalArgumentException e) {
+            System.out.println("Warning: plaintext password for user id " + userId
+                    + " exceeds BCrypt's 72-byte limit; password reset required.");
+            return PasswordUtils.hash(UUID.randomUUID().toString());
         }
     }
 }
