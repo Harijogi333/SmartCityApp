@@ -4,7 +4,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.UUID;
 
 import com.smartcity.util.PasswordUtils;
 
@@ -92,8 +91,9 @@ public final class AuthService {
      * the lazy upgrade on login. Plaintext rows have no protection at all, so
      * they are rewritten here at startup whether or not the account ever signs
      * in. A plaintext password that exceeds BCrypt's 72-byte limit cannot be
-     * hashed; that row is reset to a random BCrypt password instead of being
-     * left readable in the database.
+     * hashed with BCrypt; that row falls back to its legacy SHA-256 digest (as
+     * the previous startup migration did) so the credential keeps working, and
+     * the login flow skips the impossible BCrypt upgrade for it.
      *
      * @param connection an open database connection
      * @return how many plaintext rows were migrated
@@ -113,7 +113,7 @@ public final class AuthService {
                 }
 
                 int userId = resultSet.getInt("id");
-                updatePstmt.setString(1, bcryptHashOrReset(storedPassword, userId));
+                updatePstmt.setString(1, hashPlaintextForMigration(storedPassword, userId));
                 updatePstmt.setInt(2, userId);
                 updatePstmt.executeUpdate();
                 migrated++;
@@ -124,16 +124,19 @@ public final class AuthService {
     }
 
     /**
-     * Hashes a plaintext password for the eager migration, falling back to a
-     * random password (which forces a reset) when BCrypt rejects it as too long.
+     * Hashes a plaintext password for the eager migration, falling back to its
+     * legacy SHA-256 digest when BCrypt rejects it as longer than 72 bytes.
+     *
+     * <p>The fallback keeps the original credential usable instead of locking
+     * the account out; the SHA-256 format is still verified at login.
      */
-    private static String bcryptHashOrReset(String plaintextPassword, int userId) {
+    private static String hashPlaintextForMigration(String plaintextPassword, int userId) {
         try {
             return PasswordUtils.hash(plaintextPassword);
         } catch (IllegalArgumentException e) {
             System.out.println("Warning: plaintext password for user id " + userId
-                    + " exceeds BCrypt's 72-byte limit; password reset required.");
-            return PasswordUtils.hash(UUID.randomUUID().toString());
+                    + " exceeds BCrypt's 72-byte limit; storing a legacy SHA-256 digest instead.");
+            return PasswordUtils.sha256Hex(plaintextPassword);
         }
     }
 }

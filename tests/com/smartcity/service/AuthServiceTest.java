@@ -214,16 +214,20 @@ class AuthServiceTest {
         }
 
         @Test
-        @DisplayName("plaintext beyond BCrypt's limit is reset instead of left readable")
-        void overlongPlaintext_isResetInPlace() throws SQLException {
+        @DisplayName("over-limit plaintext falls back to SHA-256 and the original credential still works")
+        void overlongPlaintext_fallsBackToSha256AndKeepsWorking() throws SQLException {
             String longPassword = "Ab1@" + "a".repeat(69);
             insertUser("legacy-long", longPassword, "USER");
 
             assertEquals(1, AuthService.migratePlaintextPasswords(connection));
 
             String stored = storedPasswordOf("legacy-long");
-            assertTrue(PasswordUtils.isBcrypt(stored), "plaintext must not survive the migration");
-            assertFalse(PasswordUtils.verify(longPassword, stored), "reset password must not match the old one");
+            assertFalse(PasswordUtils.isLegacyPlaintext(stored), "plaintext must not survive the migration");
+            assertTrue(PasswordUtils.isSha256Hex(stored), "over-limit rows fall back to the legacy SHA-256 format");
+            assertEquals("USER", AuthService.authenticate(connection, "legacy-long", longPassword),
+                    "the original credential must keep working after migration");
+            assertEquals(stored, storedPasswordOf("legacy-long"),
+                    "the impossible BCrypt upgrade must be skipped, leaving the SHA-256 digest");
         }
     }
 }
