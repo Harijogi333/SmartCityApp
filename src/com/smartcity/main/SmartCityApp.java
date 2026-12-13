@@ -1,7 +1,5 @@
 package com.smartcity.main;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -67,8 +65,6 @@ public class SmartCityApp {
             "SELECT location, COUNT(*) AS cnt FROM places GROUP BY location ORDER BY cnt DESC LIMIT 1";
 
     private static final String UPDATE_PASSWORD_QUERY = "UPDATE users SET password = ? WHERE id = ?";
-
-    private static final String SHA256_HEX_PATTERN = "^[a-f0-9]{64}$";
 
     // Number of places shown per page in "View All Places"
     private static final int PAGE_SIZE = 5;
@@ -471,29 +467,6 @@ public class SmartCityApp {
     }
 
     /**
-     * Hashes a plaintext password using SHA-256 and encodes the result as a
-     * lowercase hexadecimal string.
-     *
-     * @param password the plaintext password to hash
-     * @return the SHA-256 hash of the password, represented as a 64-character
-     *         lowercase hexadecimal string
-     */
-    private static String hashPassword(String password) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] hash = md.digest(password.getBytes(StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder();
-            for (byte b : hash) {
-                sb.append(String.format("%02x", b));
-            }
-            return sb.toString();
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to hash password", e);
-        }
-    }
-
-
-    /**
      * Registers a new user by validating the provided credentials,
      * ensuring the username is unique, and storing the user in the database.
      */
@@ -605,19 +578,10 @@ public class SmartCityApp {
                     // Check if user credentials match
                     if (resultSet.next()) {
                         // New accounts store BCrypt hashes; legacy rows may still hold
-                        // SHA-256 digests or plaintext, so each format is checked in turn
+                        // SHA-256 digests or plaintext, so the stored format decides
+                        // how the password is verified
                         String dbPassword = resultSet.getString("password");
-                        boolean verified = false;
-                        if (PasswordUtils.isBcrypt(dbPassword)) {
-                            // BCrypt verifies using the salt embedded in the stored hash
-                            verified = PasswordUtils.verify(password, dbPassword);
-                        } else if (PasswordUtils.isSha256Hex(dbPassword)) {
-                            // Legacy SHA-256 digest: hash the input and compare the hex strings
-                            verified = hashPassword(password).equals(dbPassword);
-                        } else {
-                            // Legacy plaintext row: compare directly
-                            verified = password.equals(dbPassword);
-                        }
+                        boolean verified = PasswordUtils.verifyStored(password, dbPassword);
 
                         if (!verified) {
                             System.out.println("❌ Error: Username or password incorrect. Please try again.");
@@ -626,7 +590,7 @@ public class SmartCityApp {
 
                         // Lazy migration: a successful login upgrades the legacy hash
                         // to BCrypt so the old format is phased out account by account
-                        if (!PasswordUtils.isBcrypt(dbPassword)) {
+                        if (PasswordUtils.needsUpgrade(dbPassword)) {
                             try (PreparedStatement up = connection.prepareStatement(UPDATE_PASSWORD_QUERY)) {
                                 up.setString(1, PasswordUtils.hash(password));
                                 up.setInt(2, resultSet.getInt("id"));

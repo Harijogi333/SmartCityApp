@@ -1,14 +1,19 @@
 package com.smartcity.util;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 /**
  * Password hashing and verification helpers.
  *
- * <p>New passwords are always stored as BCrypt hashes. The format detection
- * methods exist only so legacy stored values (SHA-256 hex digests or plain
- * text) can still be verified and transparently upgraded on login.
+ * <p>New passwords are always stored as BCrypt hashes. The legacy verification
+ * path exists only so stored values written by the previous scheme (SHA-256 hex
+ * digests) or even older plaintext rows can still be verified and transparently
+ * upgraded to BCrypt on login.
  */
 public final class PasswordUtils {
 
@@ -71,5 +76,62 @@ public final class PasswordUtils {
      */
     public static boolean isSha256Hex(String storedPassword) {
         return storedPassword != null && storedPassword.matches(SHA256_HEX_PATTERN);
+    }
+
+    /**
+     * Verifies a raw password against a stored value in any supported format:
+     * BCrypt (current), SHA-256 hex digest (legacy), or plaintext (oldest).
+     *
+     * @param rawPassword      the plaintext password entered by the user
+     * @param storedPassword   the value stored in the database
+     * @return true if the password matches the stored value, false otherwise
+     */
+    public static boolean verifyStored(String rawPassword, String storedPassword) {
+        if (rawPassword == null || storedPassword == null || storedPassword.isEmpty()) {
+            return false;
+        }
+        if (isBcrypt(storedPassword)) {
+            return ENCODER.matches(rawPassword, storedPassword);
+        }
+        if (isSha256Hex(storedPassword)) {
+            // Constant-time comparison; this is still sensitive credential data
+            return MessageDigest.isEqual(
+                    sha256Hex(rawPassword).getBytes(StandardCharsets.UTF_8),
+                    storedPassword.getBytes(StandardCharsets.UTF_8));
+        }
+        return storedPassword.equals(rawPassword);
+    }
+
+    /**
+     * Checks whether a stored value should be re-hashed with BCrypt after a
+     * successful login (lazy migration of legacy accounts).
+     *
+     * @param storedPassword the value stored in the database
+     * @return true if the stored value is not already a BCrypt hash
+     */
+    public static boolean needsUpgrade(String storedPassword) {
+        return storedPassword != null && !storedPassword.isEmpty() && !isBcrypt(storedPassword);
+    }
+
+    /**
+     * Computes the legacy SHA-256 hex digest of a password. Kept only so
+     * pre-BCrypt accounts can be verified during migration; never use this to
+     * store new passwords.
+     *
+     * @param rawPassword the plaintext password to hash
+     * @return 64-character lowercase hexadecimal digest
+     */
+    public static String sha256Hex(String rawPassword) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(rawPassword.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(String.format("%02x", b));
+            }
+            return sb.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
     }
 }
